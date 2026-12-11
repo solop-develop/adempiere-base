@@ -35,6 +35,7 @@ import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -806,6 +807,142 @@ public class MColumn extends X_AD_Column
 	}	//	getSQLModify
 
 	/**
+	 * Get the SQL that changes the data type of the column in the database to the one of the dictionary.
+	 * <ul>
+	 * <li>Text that is only longer in the dictionary: <code>ALTER COLUMN ... TYPE VARCHAR(n)</code>.
+	 * A text column already wider in the database needs no change (a decrease could cut values).
+	 * A <code>CHAR(n)</code> column of the same length is left as it is: it accepts the same values, and the change
+	 * would drop the trailing spaces that some list values have (e.g. AD_Role.UserLevel 'S&nbsp;&nbsp;').
+	 * When it is longer in the dictionary it becomes VARCHAR keeping each value as it was read (padded to n).</li>
+	 * <li>Other data types (PostgreSQL): the default is dropped, the type is changed converting each value
+	 * (<code>USING column::type</code>) and the default is set again. The change is atomic: if a value can not be
+	 * converted (or does not fit), nothing is changed and the error is returned by the database.</li>
+	 * <li>Key columns, binary data and arrays are not changed here: they must be done manually.</li>
+	 * </ul>
+	 * @param table table
+	 * @param currentDataType data type of the column in the database (java.sql.Types)
+	 * @param currentColumnSize length of the column in the database
+	 * @return statements separated by {@link DB#SQLSTATEMENT_SEPARATOR}, or null when there is nothing to change or it can not be changed here
+	 */
+	private String getSQLModifyDataType(MTable table, int currentDataType, int currentColumnSize) {
+		if (!isDataTypeChangeAllowed(table, currentDataType)) {
+			return null;
+		}
+		String dataType = getSQLDataType();
+		String columnName = getColumnName();
+		String alterColumn = "ALTER TABLE " + table.getTableName() + " ALTER COLUMN " + columnName;
+		boolean isTextLength = isTextLengthChange(currentDataType);
+		if (isTextLength) {
+			int columnDataLength = DisplayType.getDBDataLength(this);
+			if (columnDataLength <= currentColumnSize) {
+				return null;
+			}
+		}
+		if (DB.isOracle()) {
+			return "ALTER TABLE " + table.getTableName() + " MODIFY " + columnName + " " + dataType;
+		}
+		//	Only a longer text: the values and the default are valid as they are
+		if (isTextLength) {
+			if (isCharDataType(currentDataType)) {
+				//	CHAR to VARCHAR drops the trailing spaces: they are kept, as the value was read from the CHAR column
+				return alterColumn + " TYPE " + dataType + " USING " + getCharValueSQL(columnName, currentColumnSize);
+			}
+			return alterColumn + " TYPE " + dataType;
+		}
+		//	To a text type the value is converted to text first, so a value that does not fit fails instead of being cut
+		String upperDataType = dataType.trim().toUpperCase();
+		boolean isTargetText = upperDataType.startsWith("VARCHAR2(")
+				|| upperDataType.startsWith("NVARCHAR2(")
+				|| upperDataType.startsWith("CHAR(")
+				|| upperDataType.startsWith("NCHAR(")
+				|| upperDataType.equals("CLOB");
+		String castType = isTargetText ? "TEXT" : dataType;
+		String usingValue = columnName + "::" + castType;
+		if (isTargetText && isCharDataType(currentDataType)) {
+			usingValue = getCharValueSQL(columnName, currentColumnSize);
+		}
+		//	The current default may not be convertible to the new type: it is dropped and set again after the change.
+		//	The new default, and the null values set to it, are applied after the change because they may be valid only for the new type.
+		//	They are the same statements that getSQLModify generates, so those are not applied before the change
+		String defaultValue = getDefaultValueSQL();
+		StringBuilder sql = new StringBuilder(alterColumn).append(" DROP DEFAULT")
+				.append(DB.SQLSTATEMENT_SEPARATOR).append(alterColumn).append(" TYPE ").append(dataType)
+				.append(" USING ").append(usingValue)
+				.append(DB.SQLSTATEMENT_SEPARATOR).append(alterColumn).append(" SET DEFAULT ").append(defaultValue);
+		if (isMandatory() && defaultValue != null && defaultValue.length() > 0 && !defaultValue.equals("NULL")) {
+			sql.append(DB.SQLSTATEMENT_SEPARATOR).append("UPDATE ").append(table.getTableName())
+					.append(" SET ").append(columnName).append("=").append(defaultValue)
+					.append(" WHERE ").append(columnName).append(" IS NULL");
+		}
+		return sql.toString();
+	}	//	getSQLModifyDataType
+
+	/**
+	 * Verify if the data type of the column can be changed by the synchronization
+	 * @param table table
+	 * @param currentDataType data type of the column in the database (java.sql.Types)
+	 * @return false for keys (they have constraints and references), binary data and arrays
+	 */
+	private boolean isDataTypeChangeAllowed(MTable table, int currentDataType) {
+		if (isKey() || getColumnName().equalsIgnoreCase(table.getTableName() + "_ID")) {
+			return false;
+		}
+		if (currentDataType == Types.BINARY
+				|| currentDataType == Types.VARBINARY
+				|| currentDataType == Types.LONGVARBINARY
+				|| currentDataType == Types.BLOB
+				|| currentDataType == Types.ARRAY
+				|| currentDataType == Types.STRUCT
+				|| currentDataType == Types.OTHER) {
+			return false;
+		}
+		String dataType = getSQLDataType();
+		if (Util.isEmpty(dataType, true)) {
+			return false;
+		}
+		String upperDataType = dataType.trim().toUpperCase();
+		return !upperDataType.startsWith("BLOB") && !upperDataType.endsWith("[]");
+	}	//	isDataTypeChangeAllowed
+
+	/**
+	 * Verify if the column is text in the database and in the dictionary, so a difference is only of length
+	 * @param currentDataType data type of the column in the database (java.sql.Types)
+	 * @return true when the dictionary is VARCHAR / NVARCHAR and the database is VARCHAR, NVARCHAR or CHAR;
+	 * numbers, dates, LOBs and keys are left out
+	 */
+	private boolean isTextLengthChange(int currentDataType) {
+		if (isKey()) {
+			return false;
+		}
+		if (currentDataType != Types.VARCHAR && currentDataType != Types.NVARCHAR && !isCharDataType(currentDataType)) {
+			return false;
+		}
+		String dataType = getSQLDataType();
+		String upperDataType = dataType == null ? "" : dataType.toUpperCase();
+		return upperDataType.startsWith("VARCHAR2(") || upperDataType.startsWith("NVARCHAR2(");
+	}	//	isTextLengthChange
+
+	/**
+	 * Verify if the data type of the database is a fixed length text (CHAR / NCHAR)
+	 * @param currentDataType data type of the column in the database (java.sql.Types)
+	 * @return true for CHAR and NCHAR
+	 */
+	private boolean isCharDataType(int currentDataType) {
+		return currentDataType == Types.CHAR || currentDataType == Types.NCHAR;
+	}	//	isCharDataType
+
+	/**
+	 * Get the value of a CHAR column as it is read (padded with spaces to its length), to convert it to another text type.
+	 * A plain cast to text drops the trailing spaces, and some list values have them (e.g. AD_Role.UserLevel 'S&nbsp;&nbsp;').
+	 * @param columnName column name
+	 * @param currentColumnSize length of the CHAR column in the database
+	 * @return SQL expression
+	 */
+	private String getCharValueSQL(String columnName, int currentColumnSize) {
+		return "RPAD(" + columnName + "::TEXT, " + currentColumnSize + ")";
+	}	//	getCharValueSQL
+
+	/**
 	 * 	Get SQL Data Type
 	 *	@return e.g. NVARCHAR2(60)
 	 */
@@ -923,6 +1060,8 @@ public class MColumn extends X_AD_Column
 		boolean errorOccured = true;
 		//	The column was synchronized but could not be made mandatory: the flag stays to show it is still pending
 		boolean isNotNullPending = false;
+		//	The data type of the column differs and it was not changed (it can not be changed here or the database rejected it): the flag stays
+		boolean isDataTypePending = false;
 
 		String returnMessage = "";
 
@@ -1006,6 +1145,8 @@ public class MColumn extends X_AD_Column
 				tableName = tableName.toLowerCase();
 			}
 			String sql = null;
+			//	Statements that change the data type (or length) of the column, applied apart from the others
+			String dataTypeStatement = null;
 			Boolean oldColumnExists = false;
 			Boolean currentColumnExists = false;
 			Boolean currentNotNull = false;
@@ -1097,6 +1238,18 @@ public class MColumn extends X_AD_Column
 						
 						returnMessage += MSG_DataTypeChanged + " " + currentTypeName + "(" + currentColumnSize + ") -> " 
 											+ getSQLDataType() + "<br>";
+						//	Without metadata of the column in the database (e.g. it is being renamed) there is nothing to compare
+						if (currentDataType != 0) {
+							dataTypeStatement = getSQLModifyDataType(table, currentDataType, currentColumnSize);
+							//	A text column wider in the database than in the dictionary needs no change
+							if (dataTypeStatement == null && !isTextLengthChange(currentDataType)) {
+								isDataTypePending = true;
+								String message = tableName + "." + getColumnName() + ": data type change not applied (key, binary or array column), it must be done manually ("
+										+ currentTypeName + "(" + currentColumnSize + ") -> " + getSQLDataType() + ")";
+								log.warning(message);
+								returnMessage += "@Error@ " + message + "<br>";
+							}
+						}
 					}
 					if ((isMandatory() != currentNotNull)) {
 						returnMessage += MSG_ManadatoryValueChanged + " " + currentNotNull + " -> " + isMandatory() + "<br>";
@@ -1126,6 +1279,17 @@ public class MColumn extends X_AD_Column
 				}
 			}			
 			
+			//	The statements without the data type change, that are applied together
+			String sqlWithoutDataType = sql;
+			//	The data type change goes after the other statements, because they may rename the column
+			if (dataTypeStatement != null) {
+				if (sql == null) {
+					sql = dataTypeStatement;
+				} else {
+					sql = sql + DB.SQLSTATEMENT_SEPARATOR + dataTypeStatement;
+				}
+			}
+
 			String trxName = get_TrxName();
 			
 			if ( sql != null )
@@ -1136,10 +1300,25 @@ public class MColumn extends X_AD_Column
 				{
 					//	The statements that make the column mandatory (SET NOT NULL) are applied apart: they fail when
 					//	the table already has rows without a value, and that must not undo the rest of the synchronization
+					//	The data type change is also applied apart: it fails when a view uses the column or a value can not be
+					//	converted, and the rest of the synchronization must still be applied
 					List<String> hardStatements = new ArrayList<>();
 					List<String> notNullStatements = new ArrayList<>();
-					for (String statement : sql.split(DB.SQLSTATEMENT_SEPARATOR)) {
+					List<String> dataTypeStatements = new ArrayList<>();
+					if (dataTypeStatement != null) {
+						for (String statement : dataTypeStatement.split(DB.SQLSTATEMENT_SEPARATOR)) {
+							if (!Util.isEmpty(statement, true)) {
+								dataTypeStatements.add(statement.trim());
+							}
+						}
+					}
+					String[] statements = sqlWithoutDataType == null ? new String[0] : sqlWithoutDataType.split(DB.SQLSTATEMENT_SEPARATOR);
+					for (String statement : statements) {
 						if (Util.isEmpty(statement, true)) {
+							continue;
+						}
+						//	The default and the null values are set after the data type change, with the new type
+						if (dataTypeStatements.contains(statement.trim())) {
 							continue;
 						}
 						if (statement.trim().toUpperCase().matches("(?s).*\\sSET\\s+NOT\\s+NULL$")) {
@@ -1174,6 +1353,35 @@ public class MColumn extends X_AD_Column
 						}
 						if (!errorOccured) {
 							returnMessage += "<br>" + MSG_SQLSuccessfullyApplied;
+							//	Data type: all its statements are applied or none. A failure is reported (e.g. a view uses the column or
+							//	a value can not be converted), the column stays as it is and the sync stays pending
+							if (!dataTypeStatements.isEmpty()) {
+								try {
+									if (Util.isEmpty(trxName, true)) {
+										Trx.run(localTrxName -> {
+											for (String dataTypeSql : dataTypeStatements) {
+												DB.executeUpdateEx(dataTypeSql, localTrxName);
+											}
+										});
+									} else {
+										Trx trx = Trx.get(trxName, false);
+										java.sql.Savepoint savepoint = trx.setSavepoint(null);
+										try {
+											for (String dataTypeSql : dataTypeStatements) {
+												DB.executeUpdateEx(dataTypeSql, trxName);
+											}
+										} catch (Exception e) {
+											trx.rollback(savepoint);
+											throw e;
+										}
+									}
+								} catch (Exception e) {
+									isDataTypePending = true;
+									String message = tableName + "." + getColumnName() + ": data type not changed: " + e.getLocalizedMessage();
+									log.warning(message);
+									returnMessage += "<br>" + "@Error@ " + message;
+								}
+							}
 							//	Mandatory: a failure is reported, the column stays as it is and the next ones continue
 							for (String notNullStatement : notNullStatements) {
 								try {
@@ -1247,8 +1455,9 @@ public class MColumn extends X_AD_Column
 		}
 
 		//  Success.  Remove the sync flags from this record
-		if (!isOnlyReport && !errorOccured && !isNotNullPending)
+		if (!isOnlyReport && !errorOccured && !isNotNullPending && !isDataTypePending) {
 			markSyncComplete();
+		}
 
 		return returnMessage;
 
