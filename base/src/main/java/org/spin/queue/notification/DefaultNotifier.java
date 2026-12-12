@@ -577,7 +577,7 @@ public class DefaultNotifier extends QueueManager {
 	/**
 	 * Send the given recipients through the notifier bound to a resolved registration. The
 	 * recipients are already selected for this channel; the notifier marks each one it delivers.
-	 * A null registration means the channel is not configured for this client and is skipped.
+	 * A null registration means the channel is not configured for this client: it is skipped and reported.
 	 * @param registration registration that resolves the channel notifier (nullable)
 	 * @param channelLabel label used for error reporting
 	 * @param notification the source notification
@@ -592,7 +592,9 @@ public class DefaultNotifier extends QueueManager {
 			StringBuffer errorMessage) {
 		try {
 			if(registration == null) {
-				return;
+				//	The channel is not configured for this client: report it, so a recipient left pending by
+				//	it does not end without any error
+				throw new AdempiereException("@AD_AppRegistration_ID@ @NotFound@");
 			}
 			IAppSupport supportedApplication = AppSupportHandler.getInstance().getAppSupport(registration);
 			if(supportedApplication == null || !INotification.class.isAssignableFrom(supportedApplication.getClass())) {
