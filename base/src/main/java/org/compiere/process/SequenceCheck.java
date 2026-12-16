@@ -22,6 +22,7 @@ import org.compiere.db.CConnection;
 import org.compiere.model.MClient;
 import org.compiere.model.MSequence;
 import org.compiere.model.MSysConfig;
+import org.compiere.model.MSystem;
 import org.compiere.model.Query;
 import org.compiere.util.*;
 
@@ -253,18 +254,27 @@ public class SequenceCheck extends SvrProcess
 									+ oldSys + " -> " + seq.getCurrentNextSys());
 						}
 						seq.saveEx();
-						if(isNewSequence) {
-							if(createMissingNativeSequence(seq, transactionName)) {
-								logMessages.add("Native Sequence Created => " + seq.getName());
-							}
+						if(advanceNativeSequence(seq, transactionName)) {
+							logMessages.add("Native Sequence " + seq.getName() + "_SEQ advanced (it was behind the table)");
+						}
+						//	The native sequence can be missing also for a sequence that is not new
+						//	(table renamed, sequence dropped, native sequences enabled later):
+						//	create it whenever it is missing
+						if(createMissingNativeSequence(seq, transactionName)) {
+							logMessages.add("Native Sequence Created => " + seq.getName());
 						}
 						counterValue.incrementAndGet();
-					} else if(isNewSequence) {
-						String originalDescription = seq.getDescription();
-						seq.setDescription(originalDescription + "-");
-						seq.saveEx();
-						seq.setDescription(originalDescription);
-						seq.saveEx();
+					} else {
+						if(isNewSequence) {
+							String originalDescription = seq.getDescription();
+							seq.setDescription(originalDescription + "-");
+							seq.saveEx();
+							seq.setDescription(originalDescription);
+							seq.saveEx();
+						}
+						if(advanceNativeSequence(seq, transactionName)) {
+							logMessages.add("Native Sequence " + seq.getName() + "_SEQ advanced (it was behind the table)");
+						}
 						if(createMissingNativeSequence(seq, transactionName)) {
 							logMessages.add("Native Sequence Created => " + seq.getName());
 						}
@@ -339,10 +349,96 @@ public class SequenceCheck extends SvrProcess
 			return false;
 		}
 		boolean SYSTEM_NATIVE_SEQUENCE = MSysConfig.getBooleanValue("SYSTEM_NATIVE_SEQUENCE",false);
-		if(SYSTEM_NATIVE_SEQUENCE) {
-			CConnection.get().getDatabase().createSequence(name+"_SEQ", 1, 0 , 99999999,  sequence.getNextID(), transactionName);
+		if(!SYSTEM_NATIVE_SEQUENCE) {
+			return false;
 		}
+		//	Only for a real table: views and names without a table do not use a sequence
+		int tables = DB.getSQLValueEx(transactionName,
+			"SELECT COUNT(*) FROM AD_Table WHERE UPPER(TableName) = UPPER(?) AND IsView = 'N'", name);
+		if(tables <= 0) {
+			return false;
+		}
+		//	Never touch an existing native sequence: createSequence would RESTART it with the
+		//	AD_Sequence value, which is not maintained with native sequences and can be behind
+		if(existsNativeSequence(name + "_SEQ", transactionName)) {
+			return false;
+		}
+		//	CurrentNext was validated against the table maximum ID before (validateTableIDValue)
+		return CConnection.get().getDatabase().createSequence(name+"_SEQ", 1, 0 , 99999999,  sequence.getNextID(), transactionName);
+	}
+
+	/**
+	 * Advance the native sequence of a table when it is behind the table: with native sequences AD_Sequence is not
+	 * used to get IDs, so a record inserted with its ID (migration, pack-in, SQL) does not move the native sequence
+	 * and the next INSERT fails with a duplicate key. Only when its next value already exists in the table: it is set to
+	 * the table maximum ID + 1 (same range as validateTableIDValue) or CurrentNext when higher. It is never moved back.
+	 * Only for PostgreSQL.
+	 * @param sequence table sequence (validated)
+	 * @param transactionName transaction
+	 * @return true when the native sequence was advanced
+	 */
+	private static boolean advanceNativeSequence(MSequence sequence, String transactionName) {
+		if(!sequence.isTableID() || !DB.isPostgreSQL()) {
+			return false;
+		}
+		String name = sequence.getName();
+		if(name == null || !name.matches("[A-Za-z_][A-Za-z0-9_]*")) {
+			return false;
+		}
+		boolean SYSTEM_NATIVE_SEQUENCE = MSysConfig.getBooleanValue("SYSTEM_NATIVE_SEQUENCE",false);
+		if(!SYSTEM_NATIVE_SEQUENCE) {
+			return false;
+		}
+		//	Only for a real table with its <TableName>_ID column, the same as validateTableIDValue
+		int keyColumns = DB.getSQLValueEx(transactionName,
+			"SELECT COUNT(*) FROM AD_Table t INNER JOIN AD_Column c ON (c.AD_Table_ID = t.AD_Table_ID)"
+			+ " WHERE t.TableName = ? AND t.IsView = 'N' AND c.ColumnName = ?", name, name + "_ID");
+		if(keyColumns <= 0) {
+			return false;
+		}
+		String sequenceName = (name + "_SEQ").toLowerCase();
+		if(!existsNativeSequence(sequenceName, transactionName)) {
+			return false;
+		}
+		//	Next value that nextval would return
+		int nativeNext = DB.getSQLValueEx(transactionName,
+			"SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM " + sequenceName);
+		//	Maximum ID of the table, with the same range as validateTableIDValue
+		String sql = "SELECT MAX(" + name + "_ID) FROM " + name;
+		MSystem system = MSystem.get(sequence.getCtx());
+		if (system.getIDRangeEnd() != null && system.getIDRangeEnd().intValue() > 0) {
+			sql += " WHERE " + name + "_ID < " + system.getIDRangeEnd().intValue();
+		}
+		int maxTableId;
+		try {
+			maxTableId = DB.getSQLValueEx(transactionName, sql);
+		} catch (Exception e) {
+			//	Table not created in the database (e.g. a temporary table): nothing to advance
+			s_log.warning("Native sequence not checked, " + name + ": " + e.getLocalizedMessage());
+			return false;
+		}
+		//	Only when the next native value already exists in the table (the next INSERT would fail)
+		if(maxTableId <= 0 || nativeNext > maxTableId) {
+			return false;
+		}
+		int nextId = Math.max(maxTableId + 1, sequence.getCurrentNext());
+		//	is_called = false: the next nextval returns nextId.
+		//	The name is a validated identifier: a bind parameter would be a varchar, not a regclass
+		DB.getSQLValueEx(transactionName, "SELECT setval('" + sequenceName + "', ?, false)", nextId);
 		return true;
+	}
+
+	/**
+	 * Check if a native database sequence exists
+	 * @param sequenceName sequence name (case insensitive)
+	 * @param transactionName transaction
+	 * @return true when the sequence exists
+	 */
+	private static boolean existsNativeSequence(String sequenceName, String transactionName) {
+		String sql = DB.isOracle()
+			? "SELECT COUNT(*) FROM USER_SEQUENCES WHERE UPPER(SEQUENCE_NAME) = ?"
+			: "SELECT COUNT(*) FROM pg_class WHERE UPPER(relname) = ? AND relkind = 'S'";
+		return DB.getSQLValueEx(transactionName, sql, sequenceName.toUpperCase()) > 0;
 	}
 	
 	/**
