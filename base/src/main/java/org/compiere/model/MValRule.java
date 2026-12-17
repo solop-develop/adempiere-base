@@ -20,6 +20,7 @@ import java.sql.ResultSet;
 import java.util.Properties;
 
 import org.adempiere.core.domains.models.X_AD_Val_Rule;
+import org.adempiere.exceptions.AdempiereException;
 import org.compiere.util.CCache;
 
 
@@ -73,4 +74,36 @@ public class MValRule extends X_AD_Val_Rule {
 			s_cache.put (valRuleId, retValue);
 		return retValue;
 	}	//	get
+
+	/**
+	 * Before Save: a validation rule must have code, an empty rule never filters the lookup.
+	 * Not validated on direct load (migration, pack-in), so existing dictionary data is still applied.
+	 * @param newRecord new
+	 * @return true
+	 */
+	@Override
+	protected boolean beforeSave(boolean newRecord) {
+		if (isDirectLoad()) {
+			return true;
+		}
+		String code = getCode();
+		if (code == null || code.trim().isEmpty()) {
+			throw new AdempiereException("@Code@ @IsMandatory@");
+		}
+		//	The validation code is parsed with Env.parseContext (MLookup, gRPC lookups), which:
+		//	- does not support the @SQL= prefix (default value syntax)
+		//	- returns the code without parsing when it has an odd number of @ (a literal @, e.g. an email)
+		//	Only warnings: a literal @ without context variables (e.g. Email LIKE '%@%') is valid
+		if (code.trim().matches("(?is)^@SQL\\s*=.*")) {
+			log.warning("@Code@ of " + getName() + " starts with @SQL=, the default value syntax: "
+				+ "a validation rule does not support it and its context variables are not parsed: " + code);
+		} else {
+			long atCount = code.chars().filter(character -> character == '@').count();
+			if (atCount % 2 != 0) {
+				log.warning("@Code@ of " + getName() + " has an odd number of @: Env.parseContext does not parse it, "
+					+ "so none of its context variables is replaced (a variable may not be closed): " + code);
+			}
+		}
+		return true;
+	}	//	beforeSave
 }
