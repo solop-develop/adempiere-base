@@ -927,7 +927,11 @@ public class MTable extends X_AD_Table
 	 * Create Mandatory Fields
 	 */
 	public void createMandatoryColumns()
-	{		
+	{
+		//	The updateable flag of each new column is IsUpdateable (dictionary), not PO.setUpdateable: that one changes
+		//	the POInfo of AD_Column, shared by every MColumn, and left the existing columns not updateable.
+		//	Values as the standard tables: key, client and audit columns not updateable; DocStatus, DocAction,
+		//	DocumentNo and DateDoc updateable (the document action button needs DocAction updateable)		
 		MColumn column = null;
 		//M_Element.get(getCtx(),COLUMNNAME_AD_Client_ID);
 
@@ -950,31 +954,39 @@ public class MTable extends X_AD_Table
 				column = new MColumn(this, element.getColumnName(), 22 , DisplayType.ID, "");
 				column.setAD_Element_ID(element.get_ID());
 				column.setIsKey(true);
-				column.setUpdateable(false);
+				//column.setUpdateable(false);
+				column.setIsUpdateable(false);
 				column.setIsMandatory(true);
 				column.saveEx();
 			}
 		}
 
 		column = new MColumn(this, COLUMNNAME_AD_Client_ID	, 22 , DisplayType.TableDir , "@#AD_Client_ID@");
-		column.setUpdateable(false);
+		//column.setUpdateable(false);
+		column.setIsUpdateable(false);
 		column.setAD_Val_Rule_ID(129);
 		column.saveEx();
 		column = new MColumn(this, COLUMNNAME_AD_Org_ID	, 22 , DisplayType.TableDir , "@#AD_Org_ID@");
-		column.setUpdateable(true);
+		//column.setUpdateable(true);
+		column.setIsUpdateable(true);
 		column.setAD_Val_Rule_ID(104);
 		column.saveEx();
 		column = new MColumn(this, COLUMNNAME_IsActive	, 1 , DisplayType.YesNo , "Y");
-		column.setUpdateable(true);
+		//column.setUpdateable(true);
+		column.setIsUpdateable(true);
 		column.saveEx();
 		column = new MColumn(this, COLUMNNAME_Created	, 7 , DisplayType.DateTime , "");
+		column.setIsUpdateable(false);
 		column.saveEx();		
 		column = new MColumn(this, COLUMNNAME_Updated	, 7 , DisplayType.DateTime , "");
+		column.setIsUpdateable(false);
 		column.saveEx();
 		column = new MColumn(this, COLUMNNAME_CreatedBy	, 22 , DisplayType.Table, "");
+		column.setIsUpdateable(false);
 		column.setAD_Reference_Value_ID(110);
 		column.saveEx();
 		column = new MColumn(this, COLUMNNAME_UpdatedBy	, 22 , DisplayType.Table, "");
+		column.setIsUpdateable(false);
 		column.setAD_Reference_Value_ID(110);
 		column.saveEx();
 		column = new MColumn(this, COLUMNNAME_UUID, 36 , DisplayType.String, "");
@@ -995,7 +1007,8 @@ public class MTable extends X_AD_Table
 			if(MColumn.getColumn_ID(getTableName(), columnName) <= 0) {
 				column = new MColumn(this, columnName, 22, DisplayType.TableDir, "");
 				column.setIsMandatory(true);
-				column.setUpdateable(false);
+				//column.setUpdateable(false);
+				column.setIsUpdateable(false);
 				column.setIsSelectionColumn(true);
 				column.saveEx();
 			}
@@ -1004,7 +1017,8 @@ public class MTable extends X_AD_Table
 			if(MColumn.getColumn_ID(getTableName(), columnName) <= 0) {
 				column = new MColumn(this, columnName, 60, DisplayType.String, "");
 				column.setIsMandatory(true);
-				column.setUpdateable(false);
+				//column.setUpdateable(false);
+				column.setIsUpdateable(true);
 				column.setIsSelectionColumn(true);
 				column.setIsIdentifier(true);
 				column.setSeqNo(1);
@@ -1015,7 +1029,8 @@ public class MTable extends X_AD_Table
 			if(MColumn.getColumn_ID(getTableName(), columnName) <= 0) {
 				column = new MColumn(this, columnName, 7, DisplayType.Date, "@#Date@");
 				column.setIsMandatory(true);
-				column.setUpdateable(false);
+				//column.setUpdateable(false);
+				column.setIsUpdateable(true);
 				column.setIsSelectionColumn(true);
 				column.saveEx();
 			}
@@ -1024,7 +1039,8 @@ public class MTable extends X_AD_Table
 			if(MColumn.getColumn_ID(getTableName(), columnName) <= 0) {
 				column = new MColumn(this, columnName, 1, DisplayType.YesNo, "N");
 				column.setIsMandatory(true);
-				column.setUpdateable(false);
+				//column.setUpdateable(false);
+				column.setIsUpdateable(false);
 				column.saveEx();
 			}
 			//	Processing
@@ -1032,7 +1048,8 @@ public class MTable extends X_AD_Table
 			if(MColumn.getColumn_ID(getTableName(), columnName) <= 0) {
 				column = new MColumn(this, columnName, 1, DisplayType.YesNo, "N");
 				column.setIsMandatory(true);
-				column.setUpdateable(true);
+				//column.setUpdateable(true);
+				column.setIsUpdateable(true);
 				column.setIsAlwaysUpdateable(true);
 				column.saveEx();
 			}
@@ -1041,7 +1058,8 @@ public class MTable extends X_AD_Table
 			if(MColumn.getColumn_ID(getTableName(), columnName) <= 0) {
 				column = new MColumn(this, columnName, 1, DisplayType.YesNo, "N");
 				column.setIsMandatory(true);
-				column.setUpdateable(false);
+				//column.setUpdateable(false);
+				column.setIsUpdateable(false);
 				column.saveEx();
 			}
 			//	Document Description
@@ -1049,7 +1067,8 @@ public class MTable extends X_AD_Table
 			if(MColumn.getColumn_ID(getTableName(), columnName) <= 0) {
 				column = new MColumn(this, columnName, 255, DisplayType.Text, "");
 				column.setIsMandatory(false);
-				column.setUpdateable(true);
+				//column.setUpdateable(true);
+				column.setIsUpdateable(true);
 				column.setIsAlwaysUpdateable(true);
 				column.setIsSelectionColumn(true);
 				column.saveEx();
@@ -1059,7 +1078,8 @@ public class MTable extends X_AD_Table
 			if(MColumn.getColumn_ID(getTableName(), columnName) <= 0) {
 				column = new MColumn(this, columnName, 2, DisplayType.List, "DR");
 				column.setIsMandatory(true);
-				column.setUpdateable(false);
+				//column.setUpdateable(false);
+				column.setIsUpdateable(true);
 				column.setAD_Reference_Value_ID(131);
 				column.setIsSelectionColumn(true);
 				column.setIsIdentifier(true);
@@ -1071,7 +1091,8 @@ public class MTable extends X_AD_Table
 			if(MColumn.getColumn_ID(getTableName(), columnName) <= 0) {
 				column = new MColumn(this, columnName, 2, DisplayType.Button, "CO");
 				column.setIsMandatory(true);
-				column.setUpdateable(false);
+				//column.setUpdateable(false);
+				column.setIsUpdateable(true);
 				column.setAD_Reference_Value_ID(135);
 				column.setAD_Process_ID(getworkFlowProcess());
 				column.saveEx();
