@@ -37,8 +37,11 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.StringTokenizer;
@@ -193,6 +196,76 @@ public class MMigrationStep extends X_AD_MigrationStep {
 			}
 		}
 	}
+
+	/**
+	 * Key values of a _Trl step (record, parent and language), for its warning.
+	 * It does not read AD_Column: the dictionary may be outdated at this point, or the column
+	 * may have been created by this same migration and not be committed yet
+	 * @param table table of the step (its columns are already loaded to find the PO)
+	 * @param po record of the step, null when it was not found
+	 * @return text with the key values of the step
+	 */
+	private String getTranslationKeyInfo(MTable table, PO po) {
+		StringBuilder info = new StringBuilder("Record_ID=").append(getRecord_ID());
+		if (po != null) {
+			//	Values already in memory
+			for (String keyColumn : po.get_KeyColumns()) {
+				info.append(", ").append(keyColumn).append("=").append(po.get_Value(keyColumn));
+			}
+			return info.toString();
+		}
+		if (table == null || m_migrationData == null) {
+			return info.toString();
+		}
+		List<String> keyColumns = Arrays.asList(table.getKeyColumns());
+		Map<Integer, String> columnNames = new HashMap<Integer, String>();
+		for (MColumn column : table.getColumns(false)) {
+			columnNames.put(column.getAD_Column_ID(), column.getColumnName());
+		}
+		for (MMigrationData data : m_migrationData) {
+			String columnName = columnNames.get(data.getAD_Column_ID());
+			//	A column that is not in the dictionary yet is left out
+			if (columnName != null && keyColumns.contains(columnName)) {
+				info.append(", ").append(columnName).append("=")
+					.append(data.getNewValue() != null ? data.getNewValue() : data.getOldValue());
+			}
+		}
+		return info.toString();
+	}	//	getTranslationKeyInfo
+
+	/**
+	 * Text for ErrorMsg, cut to the length of the column
+	 * @param message message
+	 * @return message (at most 2000 characters) or null
+	 */
+	private static String getErrorMsgText(String message) {
+		if (message == null || message.length() <= 2000) {
+			return message;
+		}
+		return message.substring(0, 2000);
+	}	//	getErrorMsgText
+
+	/**
+	 * Last save error logged by PO.save
+	 * @return error message or a generic text
+	 */
+	private String getLastSaveError() {
+		org.compiere.util.ValueNamePair error = CLogger.retrieveError();
+		if (error != null) {
+			String message = error.getName();
+			if (message == null || message.trim().length() == 0) {
+				message = error.getValue();
+			}
+			if (message != null && message.trim().length() > 0) {
+				return message;
+			}
+		}
+		Exception exception = CLogger.retrieveException();
+		if (exception != null && exception.getLocalizedMessage() != null) {
+			return exception.getLocalizedMessage();
+		}
+		return "save failed";
+	}	//	getLastSaveError
 
 	/**
 	 * Apply or rollback the migration step.  If the step has been applied and the action is
@@ -615,6 +688,8 @@ public class MMigrationStep extends X_AD_MigrationStep {
 	 */
 	private String applyPO() {
 		boolean syncColumnImmediately = false;
+		//	Reason why a _Trl step was not saved (the migration goes on)
+		String translationWarning = null;
 		if ( getAD_Table_ID() == 0 )
 		{
 			bailout("No table defined");
@@ -633,11 +708,17 @@ public class MMigrationStep extends X_AD_MigrationStep {
 				po.set_ValueNoCheck(po.get_KeyColumns()[0], getRecord_ID());
 			} else if(po == null 
 					&& table.getTableName().endsWith("_Trl")) {
+				//	A missing translation row does not stop the migration, but the step says that nothing was done
+				String warning = getAction() + " skipped: record not found in "
+						+ table.getTableName() + " (" + getTranslationKeyInfo(table, null) + ")";
+				log.warning(this.toString() + " " + warning);
 				setStatusCode(MMigrationStep.STATUSCODE_Applied);
 				setApply(MMigrationStep.APPLY_Rollback);
-				setErrorMsg(null);
+				//setErrorMsg(null);
+				setErrorMsg(getErrorMsgText(warning));
 				saveEx();
-				return "successfully applied";
+				//return "successfully applied";
+				return "applied with warning: " + warning;
 			} else if (po == null) // Action other than insert
 			{
 				// The PO has not been set and we aren't inserting a new record - something is wrong.
@@ -722,7 +803,14 @@ public class MMigrationStep extends X_AD_MigrationStep {
 			} else {
 				if(po.get_TableName().endsWith("Trl")
 						&& getAction().equals(MMigrationStep.ACTION_Insert)) {
-					po.save(get_TrxName());
+					//	A translation that cannot be saved (e.g. its base record does not exist) does not stop the
+					//	migration (PO.save rolls back to its savepoint), but the step keeps the reason
+					//po.save(get_TrxName());
+					if (!po.save(get_TrxName())) {
+						//	PO.save already logged the error: the step only keeps it, with its key values
+						translationWarning = "Record not saved in " + po.get_TableName()
+								+ " (" + getTranslationKeyInfo(table, po) + "): " + getLastSaveError();
+					}
 				} else {
 					po.saveEx(get_TrxName());
 				}
@@ -750,11 +838,16 @@ public class MMigrationStep extends X_AD_MigrationStep {
 		}
 		setStatusCode(MMigrationStep.STATUSCODE_Applied);
 		setApply(MMigrationStep.APPLY_Rollback);
-		setErrorMsg(null);
+		//setErrorMsg(null);
+		setErrorMsg(getErrorMsgText(translationWarning));
 		saveEx();
 		if (syncColumnImmediately)
 			getParent().syncColumn();
 
+		//return "successfully applied";
+		if (translationWarning != null) {
+			return "applied with warning: " + translationWarning;
+		}
 		return "successfully applied";
 	}
 	
