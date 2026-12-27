@@ -136,11 +136,8 @@ public class ProcessInvoicesFromBatch extends ProcessInvoicesFromBatchAbstract
 
 
 			if (allInvoiceIds.isEmpty()) {
+				GenerateInvoiceFromBatch.closeBatchIfCompleted(batch, documentAction);
 				addLog(0, null, null, "@NotFound@ @C_Invoice_ID@");
-				// The invoices may have been completed one by one outside this process
-				if (DocumentEngine.ACTION_Complete.equals(documentAction)) {
-					closeBatchIfCompleted(batch);
-				}
 				return "@Processed@: 0";
 			}
 
@@ -178,16 +175,19 @@ public class ProcessInvoicesFromBatch extends ProcessInvoicesFromBatchAbstract
 							String processMsg = invoice.getProcessMsg();
 							invoice.saveEx();
 							invoice.load(trx);
-							if (isOk) {
-								processOk.incrementAndGet();
-							} else {
+							// processIt may return false or leave the invoice unfinished without throwing.
+							boolean isFailed = !isOk || (DocumentEngine.ACTION_Complete.equals(docAction)
+									&& !invoice.isComplete());
+							if (isFailed) {
 								processErr.incrementAndGet();
 								errorMsgMap.computeIfAbsent(
 										(processMsg == null ? "@ProcessFailed@" : processMsg) + " @Qty@: ",
 										k -> new LongAdder()).increment();
+							} else {
+								processOk.incrementAndGet();
 							}
 							MDocType docType = (MDocType) invoice.getC_DocTypeTarget();
-							String key = (isOk ? "OK | " : "@Error@ ") + docType.getName() + " "
+							String key = (isFailed ? "@Error@ " : "OK | ") + docType.getName() + " "
 									+ invoice.getDocStatusName() + " @Qty@: ";
 							resultMsgMap.computeIfAbsent(key, k -> new LongAdder()).increment();
 						})).run();
@@ -277,10 +277,7 @@ public class ProcessInvoicesFromBatch extends ProcessInvoicesFromBatchAbstract
 				}
 			}
 
-			// Close the batch only when the action was a full Complete.
-			if (DocumentEngine.ACTION_Complete.equals(documentAction)) {
-				closeBatchIfCompleted(batch);
-			}
+			GenerateInvoiceFromBatch.closeBatchIfCompleted(batch, documentAction);
 
 			for (Map.Entry<String, LongAdder> e : resultMsgMap.entrySet()) {
 				addLog(0, null, null, e.getKey() + e.getValue().sum());
@@ -302,35 +299,6 @@ public class ProcessInvoicesFromBatch extends ProcessInvoicesFromBatchAbstract
 						new Object[]{ getRecord_ID() }, null);
 			}
 		}
-	}
-
-	/**
-	 * Marks the batch as processed when it has lines and all of them belong to
-	 * an invoice in a final status. The real document status is read once from
-	 * the database, because an invoice can stay in progress or invalid without
-	 * throwing an exception, or be completed outside the batch processes.
-	 * @param batch batch to close
-	 * @return true if the batch was closed
-	 */
-	static boolean closeBatchIfCompleted(MInvoiceBatch batch) {
-		int lines = DB.getSQLValueEx(null,
-				"SELECT COUNT(*) FROM C_InvoiceBatchLine WHERE C_InvoiceBatch_ID = ?",
-				batch.getC_InvoiceBatch_ID());
-		int openLines = DB.getSQLValueEx(null,
-				"SELECT COUNT(*) FROM C_InvoiceBatchLine ibl"
-				+ " LEFT JOIN C_Invoice i ON (i.C_Invoice_ID = ibl.C_Invoice_ID)"
-				+ " WHERE ibl.C_InvoiceBatch_ID = ?"
-				+ "   AND (ibl.C_InvoiceLine_ID IS NULL"
-				+ "     OR i.C_Invoice_ID IS NULL"
-				+ "     OR i.DocStatus NOT IN ('VO','RE','CO','CL'))",
-				batch.getC_InvoiceBatch_ID());
-		if (lines <= 0 || openLines > 0) {
-			return false;
-		}
-		batch.load(null);
-		batch.setProcessed(true);
-		batch.saveEx();
-		return true;
 	}
 
 	/**
