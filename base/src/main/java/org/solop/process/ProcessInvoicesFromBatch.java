@@ -53,7 +53,7 @@ import java.util.concurrent.atomic.LongAdder;
  *   <li>recomputes the BPartner totals once per affected BP after all
  *       invoices are completed (replaces the skipped per-invoice deltas)</li>
  *   <li>marks the batch as processed when the action is Complete and
- *       every invoice succeeded</li>
+ *       every invoice of the batch is in a final status</li>
  * </ul>
  */
 public class ProcessInvoicesFromBatch extends ProcessInvoicesFromBatchAbstract
@@ -171,19 +171,18 @@ public class ProcessInvoicesFromBatch extends ProcessInvoicesFromBatchAbstract
 							recomputeInvoiceHeader(invoice, trx);
 							invoice.setIsBulkComplete(true);
 							invoice.setDocAction(docAction);
-							invoice.processIt(docAction);
+							boolean isOk = invoice.processIt(docAction);
+							String processMsg = invoice.getProcessMsg();
 							invoice.saveEx();
 							invoice.load(trx);
-							// processIt may leave the invoice unfinished without throwing.
-							boolean isFailed = DocumentEngine.ACTION_Complete.equals(docAction)
-									&& !invoice.isComplete();
+							// processIt may return false or leave the invoice unfinished without throwing.
+							boolean isFailed = !isOk || (DocumentEngine.ACTION_Complete.equals(docAction)
+									&& !invoice.isComplete());
 							if (isFailed) {
 								processErr.incrementAndGet();
-								if (invoice.getProcessMsg() != null) {
-									errorMsgMap.computeIfAbsent(
-											invoice.getProcessMsg() + " @Qty@: ",
-											k -> new LongAdder()).increment();
-								}
+								errorMsgMap.computeIfAbsent(
+										(processMsg == null ? "@ProcessFailed@" : processMsg) + " @Qty@: ",
+										k -> new LongAdder()).increment();
 							} else {
 								processOk.incrementAndGet();
 							}

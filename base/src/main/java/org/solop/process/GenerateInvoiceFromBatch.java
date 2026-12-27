@@ -265,19 +265,18 @@ public class GenerateInvoiceFromBatch extends GenerateInvoiceFromBatchAbstract
 									recomputeInvoiceHeader(invoice, trx);
 									invoice.setIsBulkComplete(true);
 									invoice.setDocAction(documentAction);
-									invoice.processIt(documentAction);
+									boolean isOk = invoice.processIt(documentAction);
+									String processMsg = invoice.getProcessMsg();
 									invoice.saveEx();
 									invoice.load(trx);
-									// processIt may leave the invoice unfinished without throwing.
-									boolean isFailed = DocumentEngine.ACTION_Complete.equals(documentAction)
-											&& !invoice.isComplete();
+									// processIt may return false or leave the invoice unfinished without throwing.
+									boolean isFailed = !isOk || (DocumentEngine.ACTION_Complete.equals(documentAction)
+											&& !invoice.isComplete());
 									if (isFailed) {
 										processErr.incrementAndGet();
-										if (invoice.getProcessMsg() != null) {
-											errorMsgMap.computeIfAbsent(
-													invoice.getProcessMsg() + " @Qty@: ",
-													k -> new LongAdder()).increment();
-										}
+										errorMsgMap.computeIfAbsent(
+												(processMsg == null ? "@ProcessFailed@" : processMsg) + " @Qty@: ",
+												k -> new LongAdder()).increment();
 									} else {
 										processOk.incrementAndGet();
 									}
