@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<Migrations>
+  <Migration EntityType="D" Name="Fix_RMA_Shipment_Header_Validation" ReleaseNo="4.4.0" SeqNo="505450">
+    <Comments>Add own validation rule to Shipment/Receipt in RMA Create From Shipment / Receipt</Comments>
+    <Step SeqNo="10" StepType="AD">
+      <PO AD_Table_ID="108" Action="I" Record_ID="300120" Table="AD_Val_Rule">
+        <Data AD_Column_ID="583" Column="IsActive">true</Data>
+        <Data AD_Column_ID="192" Column="Type">S</Data>
+        <Data AD_Column_ID="193" Column="Code">M_InOut.C_BPartner_ID = @C_BPartner_ID@ 
+AND M_InOut.IsSOTrx='@IsSOTrx@' 
+AND M_InOut.DocStatus IN ('CO', 'CL')
+AND EXISTS(SELECT 1 FROM M_InOutLine il 
+			LEFT JOIN C_OrderLine ol ON (ol.Ref_InOutLine_ID = il.M_InOutLine_ID) 
+			WHERE M_InOut.M_InOut_ID = il.M_InOut_ID
+			GROUP BY il.M_InOut_ID, ol.Ref_InOutLine_ID, ol.C_OrderLine_ID, il.MovementQty 
+			HAVING (il.MovementQty &lt;&gt; SUM(ol.QtyOrdered) AND ol.C_OrderLine_ID IS NOT NULL)
+			OR ol.C_OrderLine_ID IS NULL)
+AND M_InOut.MovementType IN('C-', 'V+')</Data>
+        <Data AD_Column_ID="586" Column="Updated">2026-12-29 15:27:23.497</Data>
+        <Data AD_Column_ID="584" Column="Created">2026-12-29 15:27:23.497</Data>
+        <Data AD_Column_ID="188" Column="Name">M_InOut Shipment/Receipt Header (RMA Order)</Data>
+        <Data AD_Column_ID="189" Column="Description">Shipments/receipts of the business partner (completed or closed, movement type C- or V+) that still have lines pending to return. Used by the RMA Create From Shipment / Receipt browser.</Data>
+        <Data AD_Column_ID="387" Column="AD_Client_ID">0</Data>
+        <Data AD_Column_ID="388" Column="AD_Org_ID">0</Data>
+        <Data AD_Column_ID="187" Column="AD_Val_Rule_ID">300120</Data>
+        <Data AD_Column_ID="7715" Column="EntityType">D</Data>
+        <Data AD_Column_ID="587" Column="UpdatedBy">100</Data>
+        <Data AD_Column_ID="585" Column="CreatedBy">100</Data>
+        <Data AD_Column_ID="84460" Column="UUID">5fe268a6-e16e-4092-8d3c-a8fb0fb11417</Data>
+      </PO>
+    </Step>
+    <Step SeqNo="20" StepType="AD">
+      <PO AD_Table_ID="53223" Action="U" Record_ID="66056" Table="AD_Browse_Field">
+        <Data AD_Column_ID="64353" Column="AD_Val_Rule_ID" oldValue="52739">300120</Data>
+      </PO>
+    </Step>
+  </Migration>
+</Migrations>

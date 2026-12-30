@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<Migrations>
+  <Migration EntityType="U" Name="Add_Credit_Memo_Double_Approval_Workflow" ReleaseNo="4.4.0" SeqNo="505370">
+    <Comments>Add the optional double approval of sales credit memos in Process_Invoice (management then direction), created inactive for the first client after GardenWorld</Comments>
+    <Step DBType="Postgres" Parse="N" SeqNo="10" StepType="SQL">
+      <SQLStatement>DO $$
+DECLARE
+    v_client      numeric;
+    v_workflow    numeric;
+    v_prepare     numeric;
+    v_complete    numeric;
+    v_approved    numeric;
+    v_doctype     numeric;
+    v_resp_mgmt   numeric;
+    v_resp_dir    numeric;
+    v_node_mgmt   numeric;
+    v_node_dir    numeric;
+    v_next_entry  numeric;
+BEGIN
+    SELECT AD_Workflow_ID INTO v_workflow FROM adempiere.AD_Workflow
+     WHERE AD_Client_ID = 0 AND Name = 'Process_Invoice';
+    SELECT n.AD_WF_Node_ID INTO v_prepare FROM adempiere.AD_WF_Node n
+     WHERE n.AD_Workflow_ID = v_workflow AND n.AD_Client_ID = 0 AND n.Value = '(DocPrepare)';
+    SELECT n.AD_WF_Node_ID INTO v_complete FROM adempiere.AD_WF_Node n
+     WHERE n.AD_Workflow_ID = v_workflow AND n.AD_Client_ID = 0 AND n.Value = '(DocComplete)';
+    SELECT c.AD_Column_ID INTO v_approved FROM adempiere.AD_Column c
+      JOIN adempiere.AD_Table t ON t.AD_Table_ID = c.AD_Table_ID
+     WHERE t.TableName = 'C_Invoice' AND c.ColumnName = 'IsApproved';
+    SELECT c.AD_Column_ID INTO v_doctype FROM adempiere.AD_Column c
+      JOIN adempiere.AD_Table t ON t.AD_Table_ID = c.AD_Table_ID
+     WHERE t.TableName = 'C_Invoice' AND c.ColumnName = 'C_DocTypeTarget_ID';
+    IF v_workflow IS NULL OR v_prepare IS NULL OR v_complete IS NULL OR v_approved IS NULL OR v_doctype IS NULL THEN
+        RAISE NOTICE 'Credit Memo Double Approval: Process_Invoice workflow or C_Invoice columns not found - skipped'; RETURN;
+    END IF;
+
+    SELECT MIN(AD_Client_ID) INTO v_client FROM adempiere.AD_Client
+     WHERE AD_Client_ID &gt; 11 AND IsActive = 'Y';
+    IF v_client IS NULL THEN
+        RAISE NOTICE 'Credit Memo Double Approval: no active client after GardenWorld - skipped'; RETURN;
+    END IF;
+
+    SELECT MIN(AD_WF_Responsible_ID) INTO v_resp_mgmt FROM adempiere.AD_WF_Responsible
+     WHERE AD_Client_ID = v_client AND UUID = 'acd1f7e4-8abd-4880-8f3d-5df3a9e5e99c';
+    IF v_resp_mgmt IS NULL THEN
+        SELECT MIN(AD_WF_Responsible_ID) INTO v_resp_mgmt FROM adempiere.AD_WF_Responsible
+         WHERE AD_Client_ID = v_client AND Name = 'Aprobador por Descuento';
+    END IF;
+    IF v_resp_mgmt IS NULL THEN
+        v_resp_mgmt := nextval('adempiere.ad_wf_responsible_seq');
+        INSERT INTO adempiere.AD_WF_Responsible (AD_WF_Responsible_ID, AD_Client_ID, AD_Org_ID, IsActive, Created, CreatedBy, Updated, UpdatedBy,
+            Name, Description, ResponsibleType, AD_User_ID, AD_Role_ID, EntityType, UUID)
+        VALUES (v_resp_mgmt, v_client, 0, 'N', now(), 100, now(), 100,
+            'Aprobador por Descuento', $t$Rol que aprueba las órdenes de venta que superan el % de descuento del rol$t$, 'R', NULL, NULL, 'U',
+            CASE WHEN EXISTS (SELECT 1 FROM adempiere.AD_WF_Responsible WHERE UUID = 'acd1f7e4-8abd-4880-8f3d-5df3a9e5e99c')
+                 THEN adempiere.getuuid() ELSE 'acd1f7e4-8abd-4880-8f3d-5df3a9e5e99c' END);
+    END IF;
+
+    SELECT MIN(AD_WF_Responsible_ID) INTO v_resp_dir FROM adempiere.AD_WF_Responsible
+     WHERE AD_Client_ID = v_client AND UUID = 'dcb01ce6-c83d-4076-8d26-b66232529f55';
+    IF v_resp_dir IS NULL THEN
+        SELECT MIN(AD_WF_Responsible_ID) INTO v_resp_dir FROM adempiere.AD_WF_Responsible
+         WHERE AD_Client_ID = v_client AND Name = 'Aprobador de Nota de Crédito';
+    END IF;
+    IF v_resp_dir IS NULL THEN
+        v_resp_dir := nextval('adempiere.ad_wf_responsible_seq');
+        INSERT INTO adempiere.AD_WF_Responsible (AD_WF_Responsible_ID, AD_Client_ID, AD_Org_ID, IsActive, Created, CreatedBy, Updated, UpdatedBy,
+            Name, Description, ResponsibleType, AD_User_ID, AD_Role_ID, EntityType, UUID)
+        VALUES (v_resp_dir, v_client, 0, 'N', now(), 100, now(), 100,
+            'Aprobador de Nota de Crédito', $t$Rol de dirección que aprueba las notas de crédito de venta$t$, 'R', NULL, NULL, 'U',
+            CASE WHEN EXISTS (SELECT 1 FROM adempiere.AD_WF_Responsible WHERE UUID = 'dcb01ce6-c83d-4076-8d26-b66232529f55')
+                 THEN adempiere.getuuid() ELSE 'dcb01ce6-c83d-4076-8d26-b66232529f55' END);
+    END IF;
+
+    SELECT MIN(AD_WF_Node_ID) INTO v_node_mgmt FROM adempiere.AD_WF_Node
+     WHERE AD_Client_ID = v_client AND AD_Workflow_ID = v_workflow
+       AND (UUID = 'bea02cf9-527b-4f1b-8cbb-851c634c73d5' OR Value = 'AprobNCGerencia');
+    IF v_node_mgmt IS NULL THEN
+        v_node_mgmt := nextval('adempiere.ad_wf_node_seq');
+        INSERT INTO adempiere.AD_WF_Node (AD_WF_Node_ID, AD_Client_ID, AD_Org_ID, IsActive, Created, CreatedBy, Updated, UpdatedBy,
+            AD_Workflow_ID, Value, Name, Description, Action, AD_Column_ID, AD_WF_Responsible_ID, DocAction,
+            SplitElement, JoinElement, EntityType, IsCentrallyMaintained, XPosition, YPosition,
+            "limit", Priority, Duration, Cost, WaitingTime, UUID)
+        VALUES (v_node_mgmt, v_client, 0, 'N', now(), 100, now(), 100,
+            v_workflow, 'AprobNCGerencia', 'Aprobación de Nota de Crédito - Gerencia',
+            $t$Primera aprobación de la nota de crédito de venta, por el rol de gerencia$t$, 'C', v_approved, v_resp_mgmt, 'CO',
+            'X', 'X', 'U', 'Y', 0, 0,
+            0, 0, 0, 0, 0,
+            CASE WHEN EXISTS (SELECT 1 FROM adempiere.AD_WF_Node WHERE UUID = 'bea02cf9-527b-4f1b-8cbb-851c634c73d5')
+                 THEN adempiere.getuuid() ELSE 'bea02cf9-527b-4f1b-8cbb-851c634c73d5' END);
+    END IF;
+
+    SELECT MIN(AD_WF_Node_ID) INTO v_node_dir FROM adempiere.AD_WF_Node
+     WHERE AD_Client_ID = v_client AND AD_Workflow_ID = v_workflow
+       AND (UUID = '2945ffb3-4a44-42ca-add7-bf549ce46411' OR Value = 'AprobNCDireccion');
+    IF v_node_dir IS NULL THEN
+        v_node_dir := nextval('adempiere.ad_wf_node_seq');
+        INSERT INTO adempiere.AD_WF_Node (AD_WF_Node_ID, AD_Client_ID, AD_Org_ID, IsActive, Created, CreatedBy, Updated, UpdatedBy,
+            AD_Workflow_ID, Value, Name, Description, Action, AD_Column_ID, AD_WF_Responsible_ID, DocAction,
+            SplitElement, JoinElement, EntityType, IsCentrallyMaintained, XPosition, YPosition,
+            "limit", Priority, Duration, Cost, WaitingTime, UUID)
+        VALUES (v_node_dir, v_client, 0, 'N', now(), 100, now(), 100,
+            v_workflow, 'AprobNCDireccion', 'Aprobación de Nota de Crédito - Dirección',
+            $t$Segunda aprobación de la nota de crédito de venta, por el rol de dirección$t$, 'C', v_approved, v_resp_dir, 'CO',
+            'X', 'X', 'U', 'Y', 0, 0,
+            0, 0, 0, 0, 0,
+            CASE WHEN EXISTS (SELECT 1 FROM adempiere.AD_WF_Node WHERE UUID = '2945ffb3-4a44-42ca-add7-bf549ce46411')
+                 THEN adempiere.getuuid() ELSE '2945ffb3-4a44-42ca-add7-bf549ce46411' END);
+    END IF;
+
+    INSERT INTO adempiere.AD_WF_Node_Trl (AD_Language, AD_WF_Node_ID, AD_Client_ID, AD_Org_ID, IsActive, Created, CreatedBy, Updated, UpdatedBy,
+        Name, Description, Help, IsTranslated, UUID)
+    SELECT l.AD_Language, n.AD_WF_Node_ID, n.AD_Client_ID, 0, 'Y', now(), 100, now(), 100,
+           n.Name, n.Description, n.Help, 'Y', adempiere.getuuid()
+      FROM adempiere.AD_WF_Node n
+      JOIN adempiere.AD_Language l ON l.IsSystemLanguage = 'Y' AND l.IsBaseLanguage = 'N'
+     WHERE n.AD_WF_Node_ID IN (v_node_mgmt, v_node_dir)
+       AND NOT EXISTS (SELECT 1 FROM adempiere.AD_WF_Node_Trl t
+                        WHERE t.AD_WF_Node_ID = n.AD_WF_Node_ID AND t.AD_Language = l.AD_Language);
+
+    SELECT MIN(AD_WF_NodeNext_ID) INTO v_next_entry FROM adempiere.AD_WF_NodeNext
+     WHERE AD_Client_ID = v_client AND AD_WF_Node_ID = v_prepare AND AD_WF_Next_ID = v_node_mgmt;
+    IF v_next_entry IS NULL THEN
+        SELECT MIN(AD_WF_NodeNext_ID) INTO v_next_entry FROM adempiere.AD_WF_NodeNext
+         WHERE UUID = '613059b2-3724-43f2-a77a-01bbec99d4af' AND AD_Client_ID = v_client;
+    END IF;
+    IF v_next_entry IS NULL THEN
+        v_next_entry := nextval('adempiere.ad_wf_nodenext_seq');
+        INSERT INTO adempiere.AD_WF_NodeNext (AD_WF_NodeNext_ID, AD_Client_ID, AD_Org_ID, IsActive, Created, CreatedBy, Updated, UpdatedBy,
+            AD_WF_Node_ID, AD_WF_Next_ID, AD_Workflow_ID, Description, SeqNo, EntityType, IsStdUserWorkflow, UUID)
+        VALUES (v_next_entry, v_client, 0, 'N', now(), 100, now(), 100,
+            v_prepare, v_node_mgmt, v_workflow, $t$Notas de crédito de venta: doble aprobación$t$, 5, 'U', 'N',
+            CASE WHEN EXISTS (SELECT 1 FROM adempiere.AD_WF_NodeNext WHERE UUID = '613059b2-3724-43f2-a77a-01bbec99d4af')
+                 THEN adempiere.getuuid() ELSE '613059b2-3724-43f2-a77a-01bbec99d4af' END);
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM adempiere.AD_WF_NextCondition
+                    WHERE AD_WF_NodeNext_ID = v_next_entry AND AD_Column_ID = v_doctype) THEN
+        INSERT INTO adempiere.AD_WF_NextCondition (AD_WF_NextCondition_ID, AD_Client_ID, AD_Org_ID, IsActive, Created, CreatedBy, Updated, UpdatedBy,
+            AD_WF_NodeNext_ID, SeqNo, AndOr, AD_Column_ID, Operation, Value, Value2, EntityType, UUID)
+        VALUES (nextval('adempiere.ad_wf_nextcondition_seq'), v_client, 0, 'N', now(), 100, now(), 100,
+            v_next_entry, 10, 'A', v_doctype, '==',
+            $c$@SQL=SELECT CASE WHEN EXISTS(SELECT 1 FROM C_DocType dt WHERE dt.C_DocType_ID=@C_DocTypeTarget_ID@ AND dt.DocBaseType='ARC') THEN @C_DocTypeTarget_ID@ ELSE -1 END$c$,
+            NULL, 'U',
+            CASE WHEN EXISTS (SELECT 1 FROM adempiere.AD_WF_NextCondition WHERE UUID = '65ca7f23-d60d-4a45-b3ba-0e000e80bbde')
+                 THEN adempiere.getuuid() ELSE '65ca7f23-d60d-4a45-b3ba-0e000e80bbde' END);
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM adempiere.AD_WF_NodeNext
+                    WHERE AD_Client_ID = v_client AND AD_WF_Node_ID = v_node_mgmt AND AD_WF_Next_ID = v_node_dir) THEN
+        INSERT INTO adempiere.AD_WF_NodeNext (AD_WF_NodeNext_ID, AD_Client_ID, AD_Org_ID, IsActive, Created, CreatedBy, Updated, UpdatedBy,
+            AD_WF_Node_ID, AD_WF_Next_ID, AD_Workflow_ID, Description, SeqNo, EntityType, IsStdUserWorkflow, UUID)
+        VALUES (nextval('adempiere.ad_wf_nodenext_seq'), v_client, 0, 'N', now(), 100, now(), 100,
+            v_node_mgmt, v_node_dir, v_workflow, NULL, 10, 'U', 'N',
+            CASE WHEN EXISTS (SELECT 1 FROM adempiere.AD_WF_NodeNext WHERE UUID = '934b7895-d69f-4f8e-8829-1d79cb9c29a2')
+                 THEN adempiere.getuuid() ELSE '934b7895-d69f-4f8e-8829-1d79cb9c29a2' END);
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM adempiere.AD_WF_NodeNext
+                    WHERE AD_Client_ID = v_client AND AD_WF_Node_ID = v_node_dir AND AD_WF_Next_ID = v_complete) THEN
+        INSERT INTO adempiere.AD_WF_NodeNext (AD_WF_NodeNext_ID, AD_Client_ID, AD_Org_ID, IsActive, Created, CreatedBy, Updated, UpdatedBy,
+            AD_WF_Node_ID, AD_WF_Next_ID, AD_Workflow_ID, Description, SeqNo, EntityType, IsStdUserWorkflow, UUID)
+        VALUES (nextval('adempiere.ad_wf_nodenext_seq'), v_client, 0, 'N', now(), 100, now(), 100,
+            v_node_dir, v_complete, v_workflow, NULL, 10, 'U', 'N',
+            CASE WHEN EXISTS (SELECT 1 FROM adempiere.AD_WF_NodeNext WHERE UUID = '116cf357-30ef-42b4-949d-1e8a2f91d95e')
+                 THEN adempiere.getuuid() ELSE '116cf357-30ef-42b4-949d-1e8a2f91d95e' END);
+    END IF;
+END $$;
+      </SQLStatement>
+    </Step>
+  </Migration>
+</Migrations>
