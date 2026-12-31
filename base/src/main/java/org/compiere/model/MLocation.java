@@ -47,6 +47,11 @@ import org.compiere.util.Util;
  */
 public class MLocation extends X_C_Location implements Comparator
 {
+	/** Column name C_District_ID */
+	public static final String COLUMNNAME_C_District_ID = "C_District_ID";
+	/** Column name C_Locality_ID */
+	public static final String COLUMNNAME_C_Locality_ID = "C_Locality_ID";
+
 	/**
 	 * 
 	 */
@@ -485,6 +490,7 @@ public class MLocation extends X_C_Location implements Comparator
 	/**
 	 *	Parse according City/Postal/Region according to displaySequence.
 	 *	@C@ - City		@R@ - Region	@P@ - Postal  @A@ - PostalAdd
+	 *	@D@ - District	@L@ - Locality
 	 *  @param c country
 	 *  @return parsed String
 	 */
@@ -535,6 +541,18 @@ public class MLocation extends X_C_Location implements Comparator
 				String add = getPostal_Add();
 				if (add != null && add.length() > 0)
 					outStr.append("-").append(add);
+			}
+			else if (token.equals("D"))
+			{
+				String districtName = getLevelName("C_District");
+				if (districtName != null)
+					outStr.append(districtName);
+			}
+			else if (token.equals("L"))
+			{
+				String localityName = getLevelName("C_Locality");
+				if (localityName != null)
+					outStr.append(localityName);
 			}
 			else
 				outStr.append("@").append(token).append("@");
@@ -671,6 +689,8 @@ public class MLocation extends X_C_Location implements Comparator
 			if (city_id > 0)
 				setC_City_ID(city_id);
 		}
+		setCityNameFromReference();
+		setDistrictAndLocality();
 
 		//check city
 		if (m_c != null && !m_c.isAllowCitiesOutOfList() && getC_City_ID()<=0) {
@@ -680,6 +700,89 @@ public class MLocation extends X_C_Location implements Comparator
 		
 		return true;
 	}	//	beforeSave
+
+	/**
+	 * 	Keep the city name aligned with the city chosen from the list
+	 */
+	private void setCityNameFromReference()
+	{
+		if (getC_City_ID() <= 0)
+			return;
+		boolean isOnlyReferenceChanged = is_ValueChanged(COLUMNNAME_C_City_ID) && !is_ValueChanged(COLUMNNAME_City);
+		if (!Util.isEmpty(getCity(), true) && !isOnlyReferenceChanged)
+			return;
+		String cityName = getReferenceName("C_City", getC_City_ID());
+		if (!Util.isEmpty(cityName, true))
+			setCity(cityName);
+	}	//	setCityNameFromReference
+
+	/**
+	 * 	Remove the district and the locality that do not belong to the chosen parent level,
+	 * 	and take the locality of the district when it has only one
+	 */
+	private void setDistrictAndLocality()
+	{
+		if (get_ColumnIndex(COLUMNNAME_C_District_ID) < 0 || get_ColumnIndex(COLUMNNAME_C_Locality_ID) < 0)
+			return;
+		int districtId = get_ValueAsInt(COLUMNNAME_C_District_ID);
+		int localityId = get_ValueAsInt(COLUMNNAME_C_Locality_ID);
+		if (districtId <= 0 && localityId <= 0)
+			return;
+		if (districtId > 0 && getC_City_ID() > 0)
+		{
+			int cityId = DB.getSQLValueEx(get_TrxName(), "SELECT C_City_ID FROM C_District WHERE C_District_ID=?", districtId);
+			if (cityId > 0 && cityId != getC_City_ID())
+			{
+				districtId = 0;
+				localityId = 0;
+			}
+		}
+		if (districtId > 0 && localityId > 0)
+		{
+			int localityDistrictId = DB.getSQLValueEx(get_TrxName(), "SELECT C_District_ID FROM C_Locality WHERE C_Locality_ID=?", localityId);
+			if (localityDistrictId > 0 && localityDistrictId != districtId)
+				localityId = 0;
+		}
+		if (districtId > 0 && localityId <= 0)
+		{
+			localityId = DB.getSQLValueEx(get_TrxName(), "SELECT CASE WHEN COUNT(*)=1 THEN MIN(C_Locality_ID) ELSE 0 END "
+					+ "FROM C_Locality WHERE C_District_ID=? AND IsActive='Y'", districtId);
+		}
+		setReference(COLUMNNAME_C_District_ID, districtId);
+		setReference(COLUMNNAME_C_Locality_ID, localityId);
+	}	//	setDistrictAndLocality
+
+	private void setReference(String columnName, int referenceId)
+	{
+		if (get_ValueAsInt(columnName) != referenceId)
+			set_ValueOfColumn(columnName, referenceId > 0 ? Integer.valueOf(referenceId) : null);
+	}	//	setReference
+
+	/**
+	 * 	Name of a level of the address
+	 *	@param tableName table of the level
+	 *	@param referenceId record of the level
+	 *	@return name or null
+	 */
+	private String getReferenceName(String tableName, int referenceId)
+	{
+		if (referenceId <= 0)
+			return null;
+		return DB.getSQLValueString(get_TrxName(), "SELECT Name FROM " + tableName + " WHERE " + tableName + "_ID=?", referenceId);
+	}	//	getReferenceName
+
+	/**
+	 * 	Name of the district or the locality of the address
+	 *	@param tableName C_District or C_Locality
+	 *	@return name or null when the address does not have it
+	 */
+	private String getLevelName(String tableName)
+	{
+		String columnName = tableName + "_ID";
+		if (get_ColumnIndex(columnName) < 0)
+			return null;
+		return getReferenceName(tableName, get_ValueAsInt(columnName));
+	}	//	getLevelName
 	
 	/**
 	 * 	After Save
