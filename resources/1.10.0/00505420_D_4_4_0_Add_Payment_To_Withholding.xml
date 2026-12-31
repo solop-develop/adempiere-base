@@ -3,10 +3,8 @@
   <Migration EntityType="D" Name="Add_Payment_To_Withholding" ReleaseNo="4.4.0" SeqNo="505420">
     <Comments>Add Payment reference to Withholding</Comments>
     <Step DBType="Postgres" Parse="N" SeqNo="10" StepType="SQL">
-      <SQLStatement>ALTER TABLE WH_Withholding ADD COLUMN IF NOT EXISTS C_Payment_ID NUMERIC(10,0);
-ALTER TABLE C_BankAccount ADD COLUMN IF NOT EXISTS SPLPE_IsDetractionAccount CHAR(1) DEFAULT 'N' NOT NULL CHECK (SPLPE_IsDetractionAccount IN ('Y','N'));</SQLStatement>
-      <RollbackStatement>ALTER TABLE C_BankAccount DROP COLUMN IF EXISTS SPLPE_IsDetractionAccount;
-ALTER TABLE WH_Withholding DROP COLUMN IF EXISTS C_Payment_ID;</RollbackStatement>
+      <SQLStatement>ALTER TABLE WH_Withholding ADD COLUMN IF NOT EXISTS C_Payment_ID NUMERIC(10,0);</SQLStatement>
+      <RollbackStatement>ALTER TABLE WH_Withholding DROP COLUMN IF EXISTS C_Payment_ID;</RollbackStatement>
     </Step>
     <Step SeqNo="20" StepType="AD">
       <PO AD_Table_ID="101" Action="I" Record_ID="212719" Table="AD_Column">
